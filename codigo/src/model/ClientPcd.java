@@ -8,6 +8,10 @@ public class ClientPcd extends Client {
         super(id, name);
     }
 
+    public ClientPcd(int id, String name, String phone, String email) {
+        super(id, name, phone, email);
+    }
+
     public ClientPcd(double baseValue) {
         super(baseValue);
         this.discountPrice = calculateDiscountPrice(baseValue);
@@ -24,5 +28,9 @@ public class ClientPcd extends Client {
     public double getTotalValue() {
         return discountPrice;
     }
-    
+
+    @Override
+    public String getClientTypeLabel() {
+        return "PCD";
+    }
 }

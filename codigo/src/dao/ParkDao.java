@@ -2,26 +2,33 @@ package dao;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
+import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 
+import model.CarSpace;
 import model.Client;
 import model.Park;
 import model.Vehicle;
-import model.CarSpace;
 
 public class ParkDao {
 
-    private static final String FILE_NAME = "codigo/parkdao.txt";
+    private static File resolveDataFile() {
+        File nested = new File("codigo/parkdao.txt");
+        if (nested.getParentFile() != null && nested.getParentFile().exists()) {
+            return nested;
+        }
+        return new File("parkdao.txt");
+    }
 
     public void savePark(Park park) {
-        try (BufferedWriter writer = new BufferedWriter(new FileWriter(FILE_NAME))) {
+        File file = resolveDataFile();
+        try (BufferedWriter writer = new BufferedWriter(new FileWriter(file))) {
             writer.write("Rows: " + park.getRows() + ", Columns: " + park.getColumns() + "\n");
 
             for (Client client : park.getClients()) {
@@ -34,42 +41,42 @@ public class ParkDao {
                         CarSpace spot = park.getParkingSpaces()[i][j];
                         if (spot.isOccupied()) {
                             LocalDateTime startTime = park.getParkingStartTimes()[i][j];
+                            String plate = park.getParkingVehiclePlates()[i][j];
 
-                            if (startTime != null) {
-                                for (Vehicle vehicle : client.getVehicles()) {
-                                    if (!writtenPlates.contains(vehicle.getPlate())) {
-                                        String formattedDate = startTime.format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"));
-                                        writer.write("  Vehicle: " + vehicle.getPlate() + " (Model: " + vehicle.getModel() +
-                                                ") - Spot: " + spot.getSpotId() + " - Occupied on: " + formattedDate + "\n");
-
-                                        writtenPlates.add(vehicle.getPlate());
-                                        break;
-                                    }
+                            if (startTime != null && plate != null) {
+                                Vehicle vehicle = client.findVehicleByPlate(plate);
+                                if (vehicle != null && !writtenPlates.contains(vehicle.getPlate())) {
+                                    String formattedDate = startTime.format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm"));
+                                    writer.write("  Vehicle: " + vehicle.getPlate() + " (Model: " + vehicle.getModel() +
+                                            ") - Spot: " + spot.getSpotId() + " - Occupied on: " + formattedDate + "\n");
+                                    writtenPlates.add(vehicle.getPlate());
                                 }
                             }
                         }
                     }
                 }
             }
-            System.out.println("Parking data saved successfully to " + FILE_NAME);
         } catch (IOException e) {
-            System.err.println("Error writing to file: " + e.getMessage());
+            System.err.println("Error writing park state: " + e.getMessage());
         }
     }
 
     public void loadPark(Park park) {
-        System.out.println("Attempting to load park configuration from: " + FILE_NAME);
-        try (BufferedReader reader = new BufferedReader(new FileReader(FILE_NAME))) {
+        File file = resolveDataFile();
+        if (!file.exists()) {
+            return;
+        }
+        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
             String line;
             Client currentClient = null;
-            Vehicle currentVehicle = null;
 
             while ((line = reader.readLine()) != null) {
                 if (line.startsWith("Client:")) {
-                    String clientInfo = line.substring(8); 
-                    String[] parts = clientInfo.split(" \\(ID: "); 
+                    String clientInfo = line.substring(8);
+                    String[] parts = clientInfo.split(" \\(ID: ");
+                    if (parts.length < 2) continue;
                     String clientName = parts[0];
-                    int clientId = Integer.parseInt(parts[1].replace(")", "")); 
+                    int clientId = Integer.parseInt(parts[1].replace(")", "").trim());
 
                     currentClient = park.findClientById(clientId);
                     if (currentClient == null) {
@@ -77,43 +84,36 @@ public class ParkDao {
                         park.addClient(currentClient);
                     }
                 } else if (line.startsWith("  Vehicle:")) {
-                    if (currentClient == null) {
-                        System.out.println("Vehicle found before a client: " + line);
-                        continue; 
-                    }
+                    if (currentClient == null) continue;
 
                     String vehicleInfo = line.substring(11);
                     String[] vehicleParts = vehicleInfo.split(" \\(Model: |\\) - Spot: | - Occupied on: ");
-                    String plate = vehicleParts[0];
-                    String model = vehicleParts[1];
-                    String spotId = vehicleParts[2];
-                    String dateTimeString = vehicleParts[3];
+                    if (vehicleParts.length < 4) continue;
 
-                    int row = spotId.charAt(0) - 'A';  // 'A' -> 0, 'B' -> 1, etc.
-                    int column = Integer.parseInt(spotId.substring(1)) - 1;  // "01" -> 0, "02" -> 1, etc.
+                    String plate = vehicleParts[0].trim();
+                    String model = vehicleParts[1].trim();
+                    String spotId = vehicleParts[2].trim();
+                    String dateTimeString = vehicleParts[3].trim();
 
-                    currentVehicle = new Vehicle(plate, model);
-                    currentClient.addVehicle(currentVehicle);
+                    int row = spotId.charAt(0) - 'A';
+                    int column = Integer.parseInt(spotId.substring(1)) - 1;
+
+                    if (currentClient.findVehicleByPlate(plate) == null) {
+                        currentClient.addVehicle(new Vehicle(plate, model));
+                    }
 
                     DateTimeFormatter formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
                     LocalDateTime startTime = LocalDateTime.parse(dateTimeString, formatter);
-                    
-                    if (!park.occupySpot(row, column, currentClient.getId(), plate, startTime.getYear(),
-                            startTime.getMonthValue(), startTime.getDayOfMonth(),
-                            startTime.getHour(), startTime.getMinute())) {
-                        System.out.println("Failed to occupy spot " + spotId + " for vehicle " + plate);
-                    } else {
-                        System.out.println("Successfully occupied spot " + spotId + " for vehicle " + plate);
+
+                    if (row >= 0 && row < park.getRows() && column >= 0 && column < park.getColumns()) {
+                        park.occupySpot(row, column, currentClient.getId(), plate,
+                                startTime.getYear(), startTime.getMonthValue(), startTime.getDayOfMonth(),
+                                startTime.getHour(), startTime.getMinute());
                     }
                 }
             }
-            System.out.println("Successfully loaded park configuration");
-        } catch (IOException e) {
-            System.err.println("Error loading park configuration: " + e.getMessage());
-            e.printStackTrace();
         } catch (Exception e) {
-            System.err.println("Unexpected error: " + e.getMessage());
-            e.printStackTrace();
+            System.err.println("Could not load saved park file: " + e.getMessage());
         }
     }
 }
